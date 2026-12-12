@@ -1,13 +1,9 @@
 {
   "name": "idempotent-transaction-processor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": false,
   "description": "Idempotent background transaction processor for the Mphasis FDE practical assessment",
   "type": "module",
-  "scripts": {
-    "start": "node src/cli.js",
-    "test": "node --test",
-    "api": "node src/server.js"
-  },
+  "scripts": { "start": "node src/cli.js", "test": "node --test", "api": "node src/server.js" },
   "engines": { "node": ">=20" }
 }

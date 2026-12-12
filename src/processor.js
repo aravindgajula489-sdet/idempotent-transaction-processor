@@ -1,17 +1,15 @@
 import { createHash } from 'node:crypto';
 
-const TERMINAL = new Set(['PROCESSED', 'FAILED', 'DUPLICATE']);
-
 export class TransactionProcessor {
   constructor({ maxRetries = 2, failurePlan = {} } = {}) {
     this.maxRetries = maxRetries;
     this.failurePlan = new Map(Object.entries(failurePlan));
-    this.requests = new Map();       // requestId -> stored request/result
-    this.transactions = new Map();   // transactionId -> fingerprint
-    this.ledger = new Map();         // transactionId -> ledger entry
+    this.requests = new Map();
+    this.transactions = new Map();
+    this.ledger = new Map();
     this.balances = new Map();
-    this.nextSequence = new Map();   // accountId -> next expected sequence
-    this.pending = new Map();        // accountId -> Map(sequenceNumber, record)
+    this.nextSequence = new Map();
+    this.pending = new Map();
     this.events = [];
   }
 
@@ -27,6 +25,7 @@ export class TransactionProcessor {
 
   validate(txn) {
     const errors = [];
+    if (!txn || typeof txn !== 'object' || Array.isArray(txn)) return ['transaction must be a JSON object'];
     for (const field of ['transactionId', 'requestId', 'accountId', 'transactionType', 'currency']) {
       if (typeof txn[field] !== 'string' || !txn[field].trim()) errors.push(`${field} is required`);
     }
@@ -43,7 +42,7 @@ export class TransactionProcessor {
   submit(txn) {
     const errors = this.validate(txn);
     if (errors.length) {
-      const rejected = { ...txn, status: 'FAILED', attempts: 0, errors };
+      const rejected = { ...(txn ?? {}), status: 'FAILED', attempts: 0, errors };
       this.log('VALIDATION_FAILED', rejected, { errors });
       return rejected;
     }
@@ -51,6 +50,11 @@ export class TransactionProcessor {
     const fingerprint = this.fingerprint(txn);
     const priorRequest = this.requests.get(txn.requestId);
     if (priorRequest) {
+      if (priorRequest.fingerprint !== fingerprint || priorRequest.transactionId !== txn.transactionId) {
+        const conflict = { ...txn, status: 'FAILED', attempts: 0, error: 'IDEMPOTENCY_CONFLICT' };
+        this.log('IDEMPOTENCY_CONFLICT', conflict, { reason: 'REQUEST_ID_REUSED_WITH_DIFFERENT_PAYLOAD' });
+        return conflict;
+      }
       this.log('DUPLICATE_REQUEST', priorRequest);
       return { ...priorRequest, status: 'DUPLICATE', duplicateOf: txn.requestId };
     }
@@ -59,21 +63,21 @@ export class TransactionProcessor {
     if (priorTransaction) {
       const duplicate = { ...txn, status: priorTransaction === fingerprint ? 'DUPLICATE' : 'FAILED', attempts: 0,
         ...(priorTransaction === fingerprint ? { duplicateOf: txn.transactionId } : { error: 'IDEMPOTENCY_CONFLICT' }) };
-      this.requests.set(txn.requestId, duplicate);
+      if (priorTransaction === fingerprint) this.requests.set(txn.requestId, { ...duplicate, fingerprint });
       this.log(priorTransaction === fingerprint ? 'DUPLICATE_TRANSACTION' : 'IDEMPOTENCY_CONFLICT', duplicate);
       return duplicate;
+    }
+
+    const accountPending = this.pending.get(txn.accountId) ?? new Map();
+    if (accountPending.has(txn.sequenceNumber)) {
+      const conflict = { ...txn, status: 'FAILED', attempts: 0, error: 'SEQUENCE_CONFLICT' };
+      this.log('SEQUENCE_CONFLICT', conflict);
+      return conflict;
     }
 
     const record = { ...txn, status: 'RECEIVED', attempts: 0, fingerprint };
     this.requests.set(txn.requestId, record);
     this.transactions.set(txn.transactionId, fingerprint);
-    const accountPending = this.pending.get(txn.accountId) ?? new Map();
-    if (accountPending.has(txn.sequenceNumber)) {
-      record.status = 'FAILED';
-      record.error = 'SEQUENCE_CONFLICT';
-      this.log('SEQUENCE_CONFLICT', record);
-      return { ...record };
-    }
     accountPending.set(txn.sequenceNumber, record);
     this.pending.set(txn.accountId, accountPending);
     if (!this.nextSequence.has(txn.accountId)) this.nextSequence.set(txn.accountId, 1);
@@ -90,7 +94,6 @@ export class TransactionProcessor {
       const record = queue.get(sequence);
       queue.delete(sequence);
       this.process(record);
-      // A terminal result releases this sequence slot, including validation/business failures.
       this.nextSequence.set(accountId, sequence + 1);
     }
   }
@@ -128,7 +131,6 @@ export class TransactionProcessor {
   }
 
   applyLedger(record) {
-    // The ledger is the final idempotency guard: a repeated transaction cannot post twice.
     if (this.ledger.has(record.transactionId)) return;
     const current = this.balances.get(record.accountId) ?? 0;
     let next = current;
@@ -137,7 +139,6 @@ export class TransactionProcessor {
       if (current < record.amount) throw new Error('INSUFFICIENT_FUNDS');
       next -= record.amount;
     }
-    // Commit ledger entry and balance together after all business checks pass.
     this.ledger.set(record.transactionId, { transactionId: record.transactionId, accountId: record.accountId,
       type: record.transactionType, amount: record.amount, currency: record.currency });
     this.balances.set(record.accountId, next);
@@ -146,14 +147,10 @@ export class TransactionProcessor {
   report() {
     const counts = {};
     for (const record of this.requests.values()) counts[record.status] = (counts[record.status] ?? 0) + 1;
-    return {
-      counts,
-      totalRequests: this.requests.size,
-      ledgerEntries: this.ledger.size,
+    return { counts, totalRequests: this.requests.size, ledgerEntries: this.ledger.size,
       balances: Object.fromEntries(this.balances),
-      pendingSequences: Object.fromEntries([...this.pending].map(([account, items]) => [account, [...items.keys()].sort((a,b) => a-b)])),
-      recentEvents: this.events.slice(-50)
-    };
+      pendingSequences: Object.fromEntries([...this.pending].map(([account, items]) => [account, [...items.keys()].sort((a, b) => a - b)])),
+      recentEvents: this.events.slice(-50) };
   }
 
   getStatus(requestId) {
