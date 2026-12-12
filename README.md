@@ -13,7 +13,7 @@ npm start
 npm run api
 ```
 
-The API listens on `http://127.0.0.1:8080` by default. Set `PORT` to change the port.
+The API listens on `http://127.0.0.1:3000` by default. Set `PORT` to change the port.
 
 ## API
 - `GET /health` — service health
