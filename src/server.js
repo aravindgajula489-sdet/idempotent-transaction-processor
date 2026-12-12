@@ -35,6 +35,6 @@ export function createApp({ processor = new TransactionProcessor() } = {}) {
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
-  const port = Number(process.env.PORT ?? 8080);
+  const port = Number(process.env.PORT ?? 3000);
   createApp().listen(port, '127.0.0.1', () => console.log(`Transaction API listening at http://127.0.0.1:${port}`));
 }
